@@ -1,6 +1,6 @@
 # windows_store_iap API
 
-本文档对应 `windows_store_iap 0.3.0`。所有时间均以 UTC 表示；序列化后的时间字段使用 Unix epoch 毫秒。
+本文档对应 `windows_store_iap 0.4.0`。序列化后的日期时间字段使用 Unix epoch 毫秒，以 UTC 表示。
 
 ## 导入和入口
 
@@ -26,6 +26,59 @@ final store = WindowsStoreIap();
 Windows 的取消为尽力而为，不保证 Store 操作立即停止。
 
 ## WindowsStoreIap
+
+### 应用更新
+
+```dart
+Future<StoreAppUpdateCheckResult> checkForAppUpdates()
+Future<StoreAppUpdateInstallResult> installAvailableUpdates({
+  void Function(StoreAppUpdateProgress progress)? onProgress,
+})
+```
+
+`WindowsStoreIap` 和 `WindowsIap` 均可调用。检查需要 Windows 上有包身份、由 Microsoft Store
+安装且拥有有效应用许可证的 MSIX。StoreContext 检查当前包的可用更新，插件按包系列名仅保留主包。
+
+| `StoreAppUpdateCheckResult` 字段 | 含义 |
+| --- | --- |
+| `success` | 检查操作是否成功，失败时读取错误字段 |
+| `hasUpdate`、`updateCount` | 是否存在主包更新及其数量 |
+| `hasMandatoryUpdate` | 是否有主包更新被 Partner Center 标记为强制，应用决定如何执行 |
+| `isCached` | 本次是否使用插件进程内的近期成功检测结果 |
+| `errorCode`、`errorMessage` | 失败代码与说明，成功时为 `null` |
+
+同进程的 Flutter 引擎共用检测状态。检测起点相隔至少 30 分钟，滚动 24 小时最多 10 次。
+30 分钟内普通检查复用近期成功摘要。没有可用成功摘要且触及限制时返回 `update_rate_limited`。
+失败检测计入频率预算。进程重启后，Microsoft Store 自身继续限频。触发安装时插件会重新调用 Store
+获取本次操作的更新对象，Store 在限频窗口内可能沿用它最近一次的检测状态。`isCached` 只标记插件自己的摘要缓存。
+
+用户点击更新后，`installAvailableUpdates` 会复查主包并在 Flutter 平台线程打开微软的确认界面。
+预检查采用 30 秒请求超时，确认、下载和安装阶段由 Microsoft Store 管理。
+购买、评价和安装共用交互锁。安装期间新的更新请求会得到 `update_in_progress`。
+
+`StoreAppUpdateInstallResult.status` 为 `noUpdate`、`completed`、`canceled` 或 `failed`。
+`overallState` 保留微软返回的最终状态。预检查失败等未取得原生状态的情况为 `null`。
+`onProgress` 提供 Store 最新进度快照，包含包系列名、当前包、总体进度及状态。
+微软组合进度的下载区间是 0 至 0.8，安装区间是 0.8 至 1.0。
+Windows 可能关闭或重启应用，调用前请先保存用户数据。进程被关闭时，Dart Future 可能无法交付最终结果。
+
+| 常见错误代码 | 含义 |
+| --- | --- |
+| `0x80073D54` | 当前进程没有 MSIX 包身份 |
+| `not_store_install` | Windows 报告的安装来源并非 Microsoft Store |
+| `0x800704CF` | Windows 报告当前无互联网连接 |
+| `invalid_store_license` | Store 未返回有效应用许可证 |
+| `update_rate_limited` | 检查达到限频且当前没有适用缓存 |
+| `store_timeout`、`plugin_disposed` | 查询超时或 Flutter 引擎退出 |
+| `0x80070578`、`0x8001010E` | 窗口句柄无效或调用线程不正确 |
+| `update_wifi_required`、`update_low_battery` | 微软报告 Wi-Fi 或电量条件受限，具体值见 `overallState` |
+| `update_install_failed`、`update_failed` | 已进入安装阶段后失败，或 Store 未提供可确定失败阶段的信息 |
+
+其他 WinRT 或 Store 服务异常保留十六进制 HRESULT。无效的通道数据抛出 `FormatException`。
+
+微软参考文档涵盖 [更新检查与频率](https://learn.microsoft.com/en-us/uwp/api/windows.services.store.storecontext.getappandoptionalstorepackageupdatesasync)、
+[交互式安装与授权](https://learn.microsoft.com/en-us/uwp/api/windows.services.store.storecontext.requestdownloadandinstallstorepackageupdatesasync)
+以及 [进度与强制更新](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/package-updates-from-store)。
 
 ### requestReview
 

@@ -1,3 +1,15 @@
+## 0.4.0
+
+- Add `checkForAppUpdates()` to detect updates to the current Microsoft Store
+  app package and report whether any are marked mandatory.
+- Add `installAvailableUpdates(onProgress: ...)` to recheck from the Store and
+  open its interactive download and installation flow on the Flutter UI thread.
+- Return typed results for no updates, cancellation, Store failures, and update
+  progress. Share an in-process check cache and enforce Store detection limits.
+- Cover update and existing purchase, subscription, and review behavior with
+  local automated tests. Real Microsoft Store acceptance requires two eligible
+  package versions and an account with a valid Store license.
+
 ## 0.3.0
 
 - Add `requestReview()` to `WindowsStoreIap` and the compatible `WindowsIap`

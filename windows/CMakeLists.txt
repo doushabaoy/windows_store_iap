@@ -50,6 +50,8 @@ list(APPEND PLUGIN_SOURCES
   "store_request.h"
   "store_api.cpp"
   "store_api.h"
+  "store_updates.cpp"
+  "store_updates.h"
   "windows_iap_plugin.cpp"
   "windows_iap_plugin.h"
 )
@@ -102,7 +104,7 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE
 # dependencies here.
 target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin)
+target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin onecoreuap)
 
 # List of absolute paths to libraries that should be bundled with the plugin.
 # This list could contain prebuilt libraries, or libraries created by an
@@ -134,6 +136,7 @@ if(WINDOWS_STORE_IAP_BUILD_TESTS)
   target_link_libraries(windows_store_iap_plugin_tests PRIVATE
     flutter
     flutter_wrapper_plugin
+    onecoreuap
     ${CMAKE_BINARY_DIR}/packages/Microsoft.Windows.CppWinRT.${CPPWINRT_VERSION}/build/native/Microsoft.Windows.CppWinRT.targets
   )
   add_custom_command(TARGET windows_store_iap_plugin_tests POST_BUILD

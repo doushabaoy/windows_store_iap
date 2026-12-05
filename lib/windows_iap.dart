@@ -12,12 +12,14 @@ import 'package:flutter/services.dart';
 
 import 'models/product.dart';
 import 'models/store_app_license.dart';
+import 'models/store_app_update.dart';
 import 'models/store_license.dart';
 import 'models/store_review_result.dart';
 import 'windows_iap_platform_interface.dart';
 
 export 'models/product.dart';
 export 'models/store_app_license.dart';
+export 'models/store_app_update.dart';
 export 'models/store_availability.dart';
 export 'models/store_collection_data.dart';
 export 'models/store_license.dart';
@@ -112,6 +114,33 @@ class WindowsIap {
   Future<StoreReviewResult> requestReview() {
     _ensureWindows();
     return WindowsIapPlatform.instance.requestReview();
+  }
+
+  /// Checks Microsoft Store for updates to the main package.
+  ///
+  /// Requires a Store-installed MSIX with an active app license. Check when
+  /// the application starts, typically once a day. Recent successful results
+  /// may be served from memory. Inspect [StoreAppUpdateCheckResult.success]
+  /// before using [StoreAppUpdateCheckResult.hasUpdate].
+  Future<StoreAppUpdateCheckResult> checkForAppUpdates() {
+    _ensureWindows();
+    return WindowsIapPlatform.instance.checkForAppUpdates();
+  }
+
+  /// Requests interactive download and installation of the main package update.
+  ///
+  /// Call only after an explicit user action. The Store rechecks applicability
+  /// and handles consent and application restart. Save user work before calling
+  /// because Windows can terminate the process before this future completes.
+  /// [onProgress] receives snapshots of the Store's combined download and
+  /// installation progress while the Flutter engine is running.
+  Future<StoreAppUpdateInstallResult> installAvailableUpdates({
+    void Function(StoreAppUpdateProgress progress)? onProgress,
+  }) {
+    _ensureWindows();
+    return WindowsIapPlatform.instance.installAvailableUpdates(
+      onProgress: onProgress,
+    );
   }
 
   /// Gets the associated Microsoft Store products, including SKU,

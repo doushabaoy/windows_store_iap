@@ -8,9 +8,11 @@
 #include <winrt/Windows.System.Threading.h>
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace windows_iap {
@@ -26,6 +28,7 @@ class StoreRequest final
 
   void Watch(winrt::Windows::Foundation::IAsyncInfo operation,
              std::chrono::milliseconds timeout);
+  bool StopWatching();
   bool pending() const;
   void Shutdown();
 
@@ -37,7 +40,8 @@ class StoreRequest final
 
  private:
   using Result = flutter::MethodResult<flutter::EncodableValue>;
-  void Finish(const std::function<void(Result&)>& reply, bool cancel);
+  void Finish(const std::function<void(Result&)>& reply, bool cancel,
+              std::optional<uint64_t> watch = std::nullopt);
   static void Cancel(
       const winrt::agile_ref<winrt::Windows::Foundation::IAsyncInfo>&
           operation) noexcept;
@@ -46,6 +50,7 @@ class StoreRequest final
   std::unique_ptr<Result> result_;
   winrt::agile_ref<winrt::Windows::Foundation::IAsyncInfo> operation_;
   winrt::Windows::System::Threading::ThreadPoolTimer timer_{nullptr};
+  uint64_t watch_ = 0;
 };
 
 class StoreRequestManager final {

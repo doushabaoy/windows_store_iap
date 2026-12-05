@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -9,6 +10,8 @@ import 'windows_iap_platform_interface.dart';
 
 /// MethodChannel implementation for Microsoft Store on Windows.
 class MethodChannelWindowsIap extends WindowsIapPlatform {
+  static int _nextUpdateProgressId = 0;
+
   /// Channel used to communicate with the Windows plugin.
   @visibleForTesting
   final MethodChannel methodChannel;
@@ -60,6 +63,95 @@ class MethodChannelWindowsIap extends WindowsIapPlatform {
   Future<StoreReviewResult> requestReview() async {
     final result = await methodChannel.invokeMethod<Object?>('requestReview');
     return StoreReviewResult.fromJson(asStringKeyedMap(result));
+  }
+
+  @override
+  Future<StoreAppUpdateCheckResult> checkForAppUpdates() async {
+    try {
+      final response = await methodChannel.invokeMethod<Object?>(
+        'checkForAppUpdates',
+      );
+      return StoreAppUpdateCheckResult.fromJson(asStringKeyedMap(response));
+    } on PlatformException catch (error) {
+      return StoreAppUpdateCheckResult(
+        success: false,
+        errorCode: error.code,
+        errorMessage: error.message,
+      );
+    } on MissingPluginException catch (error) {
+      return StoreAppUpdateCheckResult(
+        success: false,
+        errorCode: 'plugin_unavailable',
+        errorMessage: error.message,
+      );
+    }
+  }
+
+  @override
+  Future<StoreAppUpdateInstallResult> installAvailableUpdates({
+    void Function(StoreAppUpdateProgress progress)? onProgress,
+  }) async {
+    final id = '${++_nextUpdateProgressId}';
+    final arguments = {'progressId': id};
+    var active = true;
+    var readingProgress = false;
+    var revision = 0;
+
+    void reportProgress(Object? response) {
+      if (!active || onProgress == null || response == null) return;
+      final data = asStringKeyedMap(response);
+      final nextRevision = data['revision'];
+      if (nextRevision is! int || nextRevision <= revision) return;
+      final progress = StoreAppUpdateProgress.fromJson(data);
+      revision = nextRevision;
+      Zone.current.runGuarded(() => onProgress(progress));
+    }
+
+    final timer = onProgress == null
+        ? null
+        : Timer.periodic(const Duration(milliseconds: 250), (_) async {
+            if (readingProgress) return;
+            readingProgress = true;
+            try {
+              reportProgress(
+                await methodChannel.invokeMethod<Object?>(
+                  'getAppUpdateProgress',
+                  arguments,
+                ),
+              );
+            } on PlatformException {
+              // The installation reply owns transport failures.
+            } on MissingPluginException {
+              // The plugin can disappear while the app is shutting down.
+            } finally {
+              readingProgress = false;
+            }
+          });
+
+    try {
+      final response = await methodChannel.invokeMethod<Object?>(
+        'installAvailableUpdates',
+        arguments,
+      );
+      final data = asStringKeyedMap(response);
+      reportProgress(data['progress']);
+      return StoreAppUpdateInstallResult.fromJson(data);
+    } on PlatformException catch (error) {
+      return StoreAppUpdateInstallResult(
+        status: StoreAppUpdateInstallStatus.failed,
+        errorCode: error.code,
+        errorMessage: error.message,
+      );
+    } on MissingPluginException catch (error) {
+      return StoreAppUpdateInstallResult(
+        status: StoreAppUpdateInstallStatus.failed,
+        errorCode: 'plugin_unavailable',
+        errorMessage: error.message,
+      );
+    } finally {
+      active = false;
+      timer?.cancel();
+    }
   }
 
   @override

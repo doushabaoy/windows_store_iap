@@ -31,10 +31,13 @@ void StoreRequest::Watch(winrt::Windows::Foundation::IAsyncInfo operation,
         E_UNEXPECTED, L"Microsoft Store returned no asynchronous operation.");
   }
   auto agile = winrt::make_agile(operation);
+  StopWatching();
   bool active;
+  uint64_t watch;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     active = result_ != nullptr;
+    watch = watch_;
     if (active) operation_ = agile;
   }
   if (!active) {
@@ -47,7 +50,7 @@ void StoreRequest::Watch(winrt::Windows::Foundation::IAsyncInfo operation,
 
   std::weak_ptr<StoreRequest> weak = shared_from_this();
   auto timer = winrt::Windows::System::Threading::ThreadPoolTimer::CreateTimer(
-      [weak](const auto&) noexcept {
+      [weak, watch](const auto&) noexcept {
         try {
           if (auto request = weak.lock()) {
             request->Finish(
@@ -55,7 +58,7 @@ void StoreRequest::Watch(winrt::Windows::Foundation::IAsyncInfo operation,
                   result.Error("store_timeout",
                                "Microsoft Store query timed out.");
                 },
-                true);
+                true, watch);
           }
         } catch (...) {
           // No C++ exception may escape a WinRT timer callback.
@@ -64,20 +67,33 @@ void StoreRequest::Watch(winrt::Windows::Foundation::IAsyncInfo operation,
       timeout);
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    active = result_ != nullptr;
+    active = result_ != nullptr && watch_ == watch;
     if (active) timer_ = timer;
   }
   if (!active) timer.Cancel();
 }
 
+bool StoreRequest::StopWatching() {
+  winrt::Windows::System::Threading::ThreadPoolTimer timer{nullptr};
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!result_) return false;
+    ++watch_;
+    operation_ = nullptr;
+    timer = std::move(timer_);
+  }
+  if (timer) timer.Cancel();
+  return true;
+}
+
 void StoreRequest::Finish(const std::function<void(Result&)>& reply,
-                          bool cancel) {
+                          bool cancel, std::optional<uint64_t> watch) {
   std::unique_ptr<Result> result;
   winrt::agile_ref<winrt::Windows::Foundation::IAsyncInfo> operation;
   winrt::Windows::System::Threading::ThreadPoolTimer timer{nullptr};
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!result_) return;
+    if (!result_ || (watch && *watch != watch_)) return;
     result = std::move(result_);
     operation = std::move(operation_);
     timer = std::move(timer_);

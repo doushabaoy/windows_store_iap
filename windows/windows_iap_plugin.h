@@ -14,8 +14,10 @@
 namespace windows_iap {
 
 class StoreRequestManager;
+class StoreUpdatePolicy;
+class StoreUpdateProgress;
 
-enum class StoreUiOperation { kNone, kPurchase, kReview };
+enum class StoreUiOperation { kNone, kPurchase, kReview, kUpdate };
 
 class WindowsIapPlugin : public flutter::Plugin {
  public:
@@ -24,7 +26,8 @@ class WindowsIapPlugin : public flutter::Plugin {
   WindowsIapPlugin(
       flutter::BinaryMessenger* messenger, std::function<HWND()> view_window,
       StoreApiFactory store_factory = CreateStoreApi,
-      std::chrono::milliseconds query_timeout = std::chrono::seconds(30));
+      std::chrono::milliseconds query_timeout = std::chrono::seconds(30),
+      std::shared_ptr<StoreUpdatePolicy> update_policy = nullptr);
 
   virtual ~WindowsIapPlugin();
 
@@ -41,6 +44,8 @@ class WindowsIapPlugin : public flutter::Plugin {
   std::shared_ptr<std::atomic_bool> alive_;
   std::unique_ptr<StoreRequestManager> requests_;
   std::shared_ptr<std::atomic<StoreUiOperation>> ui_pending_;
+  std::shared_ptr<StoreUpdatePolicy> update_policy_;
+  std::shared_ptr<StoreUpdateProgress> update_progress_;
 
   std::shared_ptr<StoreApi> CreateStoreForRequest() const;
 

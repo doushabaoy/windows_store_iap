@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "store_request.h"
+#include "store_updates.h"
 
 using namespace winrt;
 using namespace Windows::Foundation::Collections;
@@ -47,12 +48,25 @@ class PendingStoreUiReset final {
     }
   }
 
+  void Disarm() { pending_.reset(); }
+
   PendingStoreUiReset(const PendingStoreUiReset&) = delete;
   PendingStoreUiReset& operator=(const PendingStoreUiReset&) = delete;
 
  private:
   std::shared_ptr<std::atomic<StoreUiOperation>> pending_;
 };
+
+const char* PendingStoreUiCode(StoreUiOperation operation) {
+  switch (operation) {
+    case StoreUiOperation::kReview:
+      return "review_in_progress";
+    case StoreUiOperation::kUpdate:
+      return "update_in_progress";
+    default:
+      return "purchase_in_progress";
+  }
+}
 
 flutter::EncodableValue Key(const char* value) {
   return flutter::EncodableValue(std::string(value));
@@ -551,6 +565,176 @@ foundation::IAsyncAction CheckPurchase(std::shared_ptr<StoreApi> store,
   }
 }
 
+struct PreparedAppUpdates {
+  StoreUpdateCandidates candidates;
+  AppUpdateSummary summary;
+  bool cached = false;
+  const char* error_code = nullptr;
+  const char* error_message = nullptr;
+};
+
+foundation::IAsyncAction PrepareAppUpdates(
+    std::shared_ptr<StoreApi> store, std::shared_ptr<StoreUpdatePolicy> policy,
+    std::shared_ptr<PreparedAppUpdates> prepared, bool install) {
+  const auto cancellation = co_await get_cancellation_token();
+  cancellation.enable_propagation();
+  const auto family_name = store->GetStoreUpdatePackageFamilyName();
+  if (family_name.empty()) {
+    prepared->error_code = "not_store_install";
+    prepared->error_message = "Windows did not identify this as a Store installation.";
+    co_return;
+  }
+  store->EnsureStoreUpdateNetwork();
+  const auto license_query = store->GetAppLicenseAsync();
+  if (!license_query) {
+    throw hresult_error(E_UNEXPECTED, L"Microsoft Store did not start the app license query.");
+  }
+  const auto license = co_await license_query;
+  if (!license || !license.IsActive()) {
+    prepared->error_code = "invalid_store_license";
+    prepared->error_message = "The current app has no active Microsoft Store license.";
+    co_return;
+  }
+  const auto decision = policy->Decide(install, StoreUpdatePolicy::Clock::now());
+  if (decision == StoreUpdatePolicy::Decision::kRateLimited) {
+    prepared->error_code = "update_rate_limited";
+    prepared->error_message = "Microsoft Store update detection is in its cooldown period.";
+    co_return;
+  }
+  if (decision == StoreUpdatePolicy::Decision::kUseCache) {
+    prepared->cached = true;
+    prepared->summary = *policy->cached();
+    co_return;
+  }
+
+  policy->Invalidate();
+  // The alias shares ownership of the output with this coroutine.
+  const auto query = store->GetAppUpdatesAsync(
+      std::shared_ptr<StoreUpdateCandidates>(prepared, &prepared->candidates));
+  if (!query) {
+    throw hresult_error(E_UNEXPECTED, L"Microsoft Store did not start the update query.");
+  }
+  co_await query;
+  store->EnsureStoreUpdateNetwork();
+  prepared->summary = SelectMainPackageUpdates(family_name, prepared->candidates);
+}
+
+flutter::EncodableMap AppUpdateCheckToMap(const PreparedAppUpdates& prepared) {
+  return {{Key("success"), flutter::EncodableValue(true)},
+          {Key("hasUpdate"), flutter::EncodableValue(prepared.summary.count > 0)},
+          {Key("updateCount"), flutter::EncodableValue(prepared.summary.count)},
+          {Key("hasMandatoryUpdate"), flutter::EncodableValue(prepared.summary.mandatory)},
+          {Key("isCached"), flutter::EncodableValue(prepared.cached)},
+          {Key("errorCode"), flutter::EncodableValue()},
+          {Key("errorMessage"), flutter::EncodableValue()}};
+}
+
+flutter::EncodableMap AppUpdateInstallToMap(
+    std::optional<StorePackageUpdateState> state, const StoreUpdateProgress& progress) {
+  const char* status = "failed";
+  const char* error_code = nullptr;
+  const char* error_message = nullptr;
+  if (!state) {
+    status = "noUpdate";
+  } else if (*state == StorePackageUpdateState::Completed) {
+    status = "completed";
+  } else if (*state == StorePackageUpdateState::Canceled) {
+    status = "canceled";
+  } else if (*state == StorePackageUpdateState::ErrorWiFiRequired ||
+             *state == StorePackageUpdateState::ErrorWiFiRecommended) {
+    error_code = "update_wifi_required";
+    error_message = "Microsoft Store requires or recommends Wi-Fi for this update.";
+  } else if (*state == StorePackageUpdateState::ErrorLowBattery) {
+    error_code = "update_low_battery";
+    error_message = "Microsoft Store could not update because the battery is low.";
+  } else {
+    error_code = progress.deploying() ? "update_install_failed" : "update_failed";
+    error_message = "Microsoft Store did not complete the download and installation.";
+  }
+  return {{Key("status"), Key(status)},
+          {Key("overallState"), state ? flutter::EncodableValue(static_cast<int32_t>(*state))
+                                     : flutter::EncodableValue()},
+          {Key("errorCode"), error_code ? Key(error_code) : flutter::EncodableValue()},
+          {Key("errorMessage"), error_message ? Key(error_message) : flutter::EncodableValue()},
+          {Key("progress"), progress.Snapshot()}};
+}
+
+foundation::IAsyncAction RunAppUpdate(
+    std::shared_ptr<StoreApi> store, std::shared_ptr<StoreUpdatePolicy> policy,
+    std::shared_ptr<StoreUpdateProgress> progress,
+    std::shared_ptr<std::atomic<StoreUiOperation>> ui_pending,
+    std::shared_ptr<StoreRequest> result, std::chrono::milliseconds timeout,
+    DWORD platform_thread) {
+  PendingStoreUiReset reset(std::move(ui_pending));
+  if (!policy->TryAcquire()) {
+    reset.Release();
+    result->Error("update_in_progress", "A Microsoft Store update request is already in progress.");
+    co_return;
+  }
+  const auto release_slot = [](StoreUpdatePolicy* policy) { policy->Release(); };
+  std::unique_ptr<StoreUpdatePolicy, decltype(release_slot)> slot(policy.get(), release_slot);
+  const auto release = [&] {
+    slot.reset();
+    reset.Release();
+  };
+  bool installing = false;
+  try {
+    const auto prepared = std::make_shared<PreparedAppUpdates>();
+    const auto check = PrepareAppUpdates(store, policy, prepared, progress != nullptr);
+    result->Watch(check, timeout);
+    co_await check;
+    if (!result->StopWatching()) co_return;
+    if (prepared->error_code) {
+      release();
+      result->Error(prepared->error_code, prepared->error_message);
+      co_return;
+    }
+    if (!prepared->cached) policy->Cache(prepared->summary);
+    if (!progress) {
+      release();
+      result->Success(flutter::EncodableValue(AppUpdateCheckToMap(*prepared)));
+      co_return;
+    }
+
+    std::optional<StorePackageUpdateState> state;
+    if (!prepared->candidates.empty()) {
+      // The Windows runner is STA. C++/WinRT resumes it on the captured
+      // apartment after awaiting the check. Never open Store UI off-thread.
+      if (::GetCurrentThreadId() != platform_thread) {
+        throw hresult_error(RPC_E_WRONG_THREAD, L"Store update installation requires the Flutter UI thread.");
+      }
+      installing = true;
+      const auto operation = store->InstallAppUpdatesAsync(prepared->candidates);
+      result->Watch(operation, std::chrono::milliseconds::zero());
+      operation.Progress([progress](const auto&, const auto& status) {
+        progress->Record(status);
+      });
+      const auto outcome = co_await operation;
+      if (!outcome) {
+        throw hresult_error(E_UNEXPECTED, L"Microsoft Store returned no installation result.");
+      }
+      state = outcome.OverallState();
+      if (*state == StorePackageUpdateState::Completed) policy->Invalidate();
+    }
+    release();
+    result->Success(flutter::EncodableValue(AppUpdateInstallToMap(state, *progress)));
+  } catch (const hresult_error& error) {
+    release();
+    if (installing && error.code() == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+      result->Success(flutter::EncodableValue(
+          AppUpdateInstallToMap(StorePackageUpdateState::Canceled, *progress)));
+    } else {
+      SendHResultError(error, result.get());
+    }
+  } catch (const std::exception& error) {
+    release();
+    result->Error("native_error", error.what());
+  } catch (...) {
+    release();
+    result->Error("native_error", "Unexpected Microsoft Store update failure.");
+  }
+}
+
 }  // namespace
 
 // static
@@ -564,15 +748,18 @@ void WindowsIapPlugin::RegisterWithRegistrar(
     auto* view = registrar->GetView();
     return view == nullptr ? nullptr : view->GetNativeWindow();
   };
-  auto plugin = std::make_unique<WindowsIapPlugin>(registrar->messenger(),
-                                                   std::move(view_window));
+  static const auto update_policy = std::make_shared<StoreUpdatePolicy>();
+  auto plugin = std::make_unique<WindowsIapPlugin>(
+      registrar->messenger(), std::move(view_window), CreateStoreApi,
+      std::chrono::seconds(30), update_policy);
   registrar->AddPlugin(std::move(plugin));
 }
 
 WindowsIapPlugin::WindowsIapPlugin(flutter::BinaryMessenger* messenger,
                                    std::function<HWND()> view_window,
                                    StoreApiFactory store_factory,
-                                   std::chrono::milliseconds query_timeout)
+                                   std::chrono::milliseconds query_timeout,
+                                   std::shared_ptr<StoreUpdatePolicy> update_policy)
     : channel_(
           std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
               messenger, "windows_store_iap",
@@ -584,7 +771,9 @@ WindowsIapPlugin::WindowsIapPlugin(flutter::BinaryMessenger* messenger,
       alive_(std::make_shared<std::atomic_bool>(true)),
       requests_(std::make_unique<StoreRequestManager>()),
       ui_pending_(std::make_shared<std::atomic<StoreUiOperation>>(
-          StoreUiOperation::kNone)) {
+          StoreUiOperation::kNone)),
+      update_policy_(update_policy ? std::move(update_policy)
+                                   : std::make_shared<StoreUpdatePolicy>()) {
   channel_->SetMethodCallHandler(
       [this, alive = alive_](const auto& call, auto result) {
         if (!alive->load()) {
@@ -642,6 +831,47 @@ void WindowsIapPlugin::HandleMethodCall(
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   auto request = requests_->Add(std::move(result));
   const auto& method = method_call.method_name();
+  if (method == "getAppUpdateProgress") {
+    const auto id = StringArgument(method_call, "progressId");
+    if (id && update_progress_ && *id == update_progress_->id()) {
+      request->Success(update_progress_->Snapshot());
+    } else {
+      request->Success();
+    }
+    return;
+  }
+
+  if (method == "checkForAppUpdates" || method == "installAvailableUpdates") {
+    const bool install = method == "installAvailableUpdates";
+    if (install) {
+      auto pending = StoreUiOperation::kNone;
+      if (!ui_pending_->compare_exchange_strong(pending, StoreUiOperation::kUpdate)) {
+        request->Error(PendingStoreUiCode(pending), "A Microsoft Store dialog is already in progress.");
+        return;
+      }
+    }
+    PendingStoreUiReset reset(install ? ui_pending_ : nullptr);
+    try {
+      auto store = CreateStoreForRequest();
+      std::shared_ptr<StoreUpdateProgress> progress;
+      if (install) {
+        progress = std::make_shared<StoreUpdateProgress>(
+            StringArgument(method_call, "progressId").value_or(""));
+        update_progress_ = progress;
+      }
+      RunAppUpdate(std::move(store), update_policy_, std::move(progress),
+                   install ? ui_pending_ : nullptr, request, query_timeout_,
+                   platform_thread_);
+      reset.Disarm();
+    } catch (const hresult_error& error) {
+      reset.Release();
+      SendHResultError(error, request.get());
+    } catch (const std::exception& error) {
+      reset.Release();
+      request->Error("native_error", error.what());
+    }
+    return;
+  }
   if (method != "makePurchase" && method != "makePurchaseDetailed" &&
       method != "getProducts" && method != "checkPurchase" &&
       method != "getAddonLicenses" && method != "getAppLicense" &&
@@ -662,11 +892,10 @@ void WindowsIapPlugin::HandleMethodCall(
     if (!ui_pending_->compare_exchange_strong(
             pending,
             review ? StoreUiOperation::kReview : StoreUiOperation::kPurchase)) {
-      request->Error(pending == StoreUiOperation::kReview
-                         ? "review_in_progress"
-                         : "purchase_in_progress",
-                     "A Microsoft Store purchase or review dialog is already "
-                     "in progress.");
+      request->Error(PendingStoreUiCode(pending),
+                     pending == StoreUiOperation::kUpdate
+                         ? "A Microsoft Store update dialog is already in progress."
+                         : "A Microsoft Store purchase or review dialog is already in progress.");
       return;
     }
 

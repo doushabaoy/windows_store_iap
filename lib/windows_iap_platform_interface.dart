@@ -42,6 +42,20 @@ abstract class WindowsIapPlatform extends PlatformInterface {
     throw UnimplementedError('requestReview() has not been implemented.');
   }
 
+  /// Checks Microsoft Store for updates to the main package.
+  Future<StoreAppUpdateCheckResult> checkForAppUpdates() {
+    throw UnimplementedError('checkForAppUpdates() has not been implemented.');
+  }
+
+  /// Requests interactive installation and reports progress to [onProgress].
+  Future<StoreAppUpdateInstallResult> installAvailableUpdates({
+    void Function(StoreAppUpdateProgress progress)? onProgress,
+  }) {
+    throw UnimplementedError(
+      'installAvailableUpdates() has not been implemented.',
+    );
+  }
+
   /// Returns products associated with the current Store application.
   Future<List<Product>> getProducts() {
     throw UnimplementedError('getProducts() has not been implemented.');

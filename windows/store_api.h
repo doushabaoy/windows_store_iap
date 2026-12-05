@@ -7,8 +7,20 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace windows_iap {
+
+struct StoreUpdateCandidate {
+  winrt::hstring family_name;
+  bool mandatory;
+  winrt::Windows::Services::Store::StorePackageUpdate package{nullptr};
+};
+
+using StoreUpdateCandidates = std::vector<StoreUpdateCandidate>;
+using StoreUpdateOperation = winrt::Windows::Foundation::IAsyncOperationWithProgress<
+    winrt::Windows::Services::Store::StorePackageUpdateResult,
+    winrt::Windows::Services::Store::StorePackageUpdateStatus>;
 
 // The Store boundary is injectable so tests can complete real WinRT operations
 // after the Dart method handler has returned, without contacting the Store.
@@ -27,6 +39,13 @@ class StoreApi {
   virtual winrt::Windows::Foundation::IAsyncOperation<
       winrt::Windows::Services::Store::StoreAppLicense>
   GetAppLicenseAsync() = 0;
+
+  virtual winrt::hstring GetStoreUpdatePackageFamilyName();
+  virtual void EnsureStoreUpdateNetwork();
+  virtual winrt::Windows::Foundation::IAsyncAction GetAppUpdatesAsync(
+      std::shared_ptr<StoreUpdateCandidates> candidates);
+  virtual StoreUpdateOperation InstallAppUpdatesAsync(
+      const StoreUpdateCandidates& candidates);
 };
 
 using StoreApiFactory = std::function<std::shared_ptr<StoreApi>(HWND)>;

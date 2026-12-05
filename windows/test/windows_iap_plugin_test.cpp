@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "store_catalog_fakes.h"
+#include "store_updates.h"
 
 namespace {
 
@@ -358,6 +359,74 @@ StoreAppLicense CreateAppLicense(
   return app_license;
 }
 
+struct FakeUpdateResult : implements<FakeUpdateResult, IStorePackageUpdateResult> {
+  explicit FakeUpdateResult(StorePackageUpdateState state) : state_(state) {}
+
+  StorePackageUpdateState OverallState() const { return state_; }
+  Windows::Foundation::Collections::IVectorView<StorePackageUpdateStatus>
+  StorePackageUpdateStatuses() const {
+    return single_threaded_vector<StorePackageUpdateStatus>().GetView();
+  }
+
+ private:
+  StorePackageUpdateState state_;
+};
+
+class UpdateStoreApi final : public FakeStoreApi {
+ public:
+  UpdateStoreApi() : FakeStoreApi(CreateAppLicense()) {}
+
+  hstring GetStoreUpdatePackageFamilyName() override {
+    check_hresult(identity_error);
+    return family;
+  }
+
+  void EnsureStoreUpdateNetwork() override { check_hresult(network_error); }
+
+  IAsyncOperation<StoreAppLicense> GetAppLicenseAsync() override {
+    co_return CreateAppLicense("test-product", clock::now() + 1h, active_license);
+  }
+
+  IAsyncAction GetAppUpdatesAsync(
+      std::shared_ptr<windows_iap::StoreUpdateCandidates> output) override {
+    ++queries;
+    if (query_delay != 0ms) co_await resume_after(query_delay);
+    check_hresult(query_error);
+    *output = candidates;
+  }
+
+  windows_iap::StoreUpdateOperation InstallAppUpdatesAsync(
+      const windows_iap::StoreUpdateCandidates& updates) override {
+    ++installs;
+    install_thread = GetCurrentThreadId();
+    installed_candidates = updates;
+    const auto progress = co_await get_progress_token();
+    co_await resume_after(10ms);
+    progress({L"main", 100, 40, 0.32, 0.32, StorePackageUpdateState::Downloading});
+    co_await resume_after(80ms);
+    if (outcome == StorePackageUpdateState::OtherError) {
+      progress({L"main", 100, 100, 0.9, 0.9, StorePackageUpdateState::Deploying});
+    }
+    auto result_interface = make<FakeUpdateResult>(outcome);
+    StorePackageUpdateResult result{nullptr};
+    attach_abi(result, detach_abi(result_interface));
+    co_return result;
+  }
+
+  hstring family = L"main";
+  hresult identity_error = S_OK;
+  hresult network_error = S_OK;
+  hresult query_error = S_OK;
+  bool active_license = true;
+  std::chrono::milliseconds query_delay = 0ms;
+  StorePackageUpdateState outcome = StorePackageUpdateState::Completed;
+  int queries = 0;
+  int installs = 0;
+  DWORD install_thread = 0;
+  windows_iap::StoreUpdateCandidates candidates;
+  windows_iap::StoreUpdateCandidates installed_candidates;
+};
+
 struct TestWindow {
   HWND root = nullptr;
   HWND child = nullptr;
@@ -393,6 +462,179 @@ struct TestWindow {
       return false;                                            \
     }                                                          \
   } while (false)
+
+bool AppUpdateChecksFilterPackagesAndCacheSuccessfulResults() {
+  TestWindow window;
+  TestBinaryMessenger messenger;
+  auto store = std::make_shared<UpdateStoreApi>();
+  WindowsIapPlugin plugin(&messenger, [&] { return window.child; },
+                          [store](HWND) { return store; });
+  store->candidates = {{L"optional", true}, {L"main", false}, {L"main", true}};
+  auto response = WaitFor(messenger.Invoke("checkForAppUpdates"));
+  TEST_CHECK(response.kind == ResponseKind::kSuccess);
+  const auto& available = std::get<EncodableMap>(response.value);
+  TEST_CHECK(std::get<bool>(available.at(EncodableValue("success"))));
+  TEST_CHECK(std::get<bool>(available.at(EncodableValue("hasUpdate"))));
+  TEST_CHECK(std::get<int64_t>(available.at(EncodableValue("updateCount"))) == 2);
+  TEST_CHECK(std::get<bool>(available.at(EncodableValue("hasMandatoryUpdate"))));
+  TEST_CHECK(!std::get<bool>(available.at(EncodableValue("isCached"))));
+
+  response = WaitFor(messenger.Invoke("checkForAppUpdates"));
+  TEST_CHECK(response.kind == ResponseKind::kSuccess);
+  TEST_CHECK(std::get<bool>(std::get<EncodableMap>(response.value)
+                                .at(EncodableValue("isCached"))));
+  TEST_CHECK(store->queries == 1);
+
+  TestBinaryMessenger empty_messenger;
+  WindowsIapPlugin empty(&empty_messenger, [&] { return window.child; },
+                         [store](HWND) { return store; });
+  store->candidates = {{L"optional", true}};
+  response = WaitFor(empty_messenger.Invoke("checkForAppUpdates"));
+  TEST_CHECK(response.kind == ResponseKind::kSuccess);
+  const auto& no_update = std::get<EncodableMap>(response.value);
+  TEST_CHECK(!std::get<bool>(no_update.at(EncodableValue("hasUpdate"))));
+  TEST_CHECK(!std::get<bool>(no_update.at(EncodableValue("hasMandatoryUpdate"))));
+  TEST_CHECK(std::get<int64_t>(no_update.at(EncodableValue("updateCount"))) == 0);
+  return true;
+}
+
+bool AppUpdateFailuresStayDistinctFromNoUpdate() {
+  TestWindow window;
+  TestBinaryMessenger messenger;
+  auto store = std::make_shared<UpdateStoreApi>();
+  WindowsIapPlugin plugin(&messenger, [&] { return window.child; },
+                          [store](HWND) { return store; });
+  store->identity_error = HRESULT_FROM_WIN32(APPMODEL_ERROR_NO_PACKAGE);
+  TEST_CHECK(WaitFor(messenger.Invoke("checkForAppUpdates")).error_code == "0x80073D54");
+  store->identity_error = S_OK;
+  store->family = L"";
+  TEST_CHECK(WaitFor(messenger.Invoke("checkForAppUpdates")).error_code == "not_store_install");
+  store->family = L"main";
+  store->network_error = HRESULT_FROM_WIN32(ERROR_NETWORK_UNREACHABLE);
+  TEST_CHECK(WaitFor(messenger.Invoke("checkForAppUpdates")).error_code == "0x800704CF");
+  store->network_error = S_OK;
+  store->active_license = false;
+  TEST_CHECK(WaitFor(messenger.Invoke("checkForAppUpdates")).error_code == "invalid_store_license");
+  store->active_license = true;
+  TEST_CHECK(store->queries == 0);
+  store->query_error = E_FAIL;
+  TEST_CHECK(WaitFor(messenger.Invoke("checkForAppUpdates")).error_code == "0x80004005");
+  store->query_error = S_OK;
+  TEST_CHECK(WaitFor(messenger.Invoke("checkForAppUpdates")).error_code == "update_rate_limited");
+  TEST_CHECK(store->queries == 1);
+  return true;
+}
+
+bool AppUpdateInstallRechecksAndReportsProgressAndOutcome() {
+  TestWindow window;
+  TestBinaryMessenger messenger;
+  auto store = std::make_shared<UpdateStoreApi>();
+  WindowsIapPlugin plugin(&messenger, [&] { return window.child; },
+                          [&](HWND owner) {
+                            if (owner != window.root) throw hresult_error(E_FAIL);
+                            return store;
+                          }, 50ms);
+  store->candidates = {{L"optional", true}};
+  TEST_CHECK(WaitFor(messenger.Invoke("checkForAppUpdates")).kind == ResponseKind::kSuccess);
+  auto response = WaitFor(messenger.Invoke("installAvailableUpdates"));
+  TEST_CHECK(response.kind == ResponseKind::kSuccess);
+  TEST_CHECK(std::get<std::string>(std::get<EncodableMap>(response.value)
+                                      .at(EncodableValue("status"))) == "noUpdate");
+  TEST_CHECK(store->queries == 2 && store->installs == 0);
+
+  store->candidates.push_back({L"main", true});
+  APTTYPE apartment{};
+  APTTYPEQUALIFIER qualifier{};
+  if (SUCCEEDED(CoGetApartmentType(&apartment, &qualifier)) &&
+      (apartment == APTTYPE_STA || apartment == APTTYPE_MAINSTA)) {
+    store->query_delay = 5ms;
+  }
+  const EncodableMap args = {{EncodableValue("progressId"), EncodableValue("install-1")}};
+  for (const auto outcome : {StorePackageUpdateState::Canceled,
+                             StorePackageUpdateState::OtherError,
+                             StorePackageUpdateState::Completed}) {
+    store->outcome = outcome;
+    auto pending = messenger.Invoke("installAvailableUpdates", args);
+    TEST_CHECK(WaitFor(messenger.Invoke("installAvailableUpdates")).error_code ==
+               "update_in_progress");
+    TEST_CHECK(WaitFor(messenger.Invoke("requestReview")).error_code == "update_in_progress");
+    TEST_CHECK(WaitFor(messenger.Invoke("checkForAppUpdates")).error_code == "update_in_progress");
+    const auto until = std::chrono::steady_clock::now() + 500ms;
+    do {
+      PumpMessages();
+      response = WaitFor(messenger.Invoke("getAppUpdateProgress", args));
+    } while (std::holds_alternative<std::monostate>(response.value) &&
+             std::chrono::steady_clock::now() < until);
+    TEST_CHECK(response.kind == ResponseKind::kSuccess);
+    TEST_CHECK(std::get<std::string>(std::get<EncodableMap>(response.value)
+                                        .at(EncodableValue("packageFamilyName"))) == "main");
+    response = WaitFor(std::move(pending));
+    TEST_CHECK(response.kind == ResponseKind::kSuccess);
+    const auto& install = std::get<EncodableMap>(response.value);
+    TEST_CHECK(std::get<int32_t>(install.at(EncodableValue("overallState"))) ==
+               static_cast<int32_t>(outcome));
+    if (outcome == StorePackageUpdateState::OtherError) {
+      TEST_CHECK(std::get<std::string>(install.at(EncodableValue("errorCode"))) ==
+                 "update_install_failed");
+    }
+    TEST_CHECK(store->install_thread == GetCurrentThreadId());
+    TEST_CHECK(store->installed_candidates.size() == 1);
+    TEST_CHECK(store->installed_candidates.front().family_name == L"main");
+  }
+  TEST_CHECK(store->queries == 5 && store->installs == 3);
+  return true;
+}
+
+bool AppUpdateTimeoutAndShutdownDiscardLateReplies() {
+  TestWindow window;
+  TestBinaryMessenger messenger;
+  auto store = std::make_shared<UpdateStoreApi>();
+  const auto factory = [store](HWND) { return store; };
+  auto plugin = std::make_unique<WindowsIapPlugin>(
+      &messenger, [&] { return window.child; }, factory, 20ms);
+  store->query_delay = 80ms;
+  store->candidates = {{L"main", true}};
+  const auto timed_out = WaitFor(messenger.Invoke("installAvailableUpdates"));
+  TEST_CHECK(timed_out.error_code == "store_timeout");
+  PumpFor(100ms);
+  TEST_CHECK(store->installs == 0);
+  TEST_CHECK(messenger.response_count() == 1);
+  plugin.reset();
+
+  store->query_delay = 0ms;
+  plugin = std::make_unique<WindowsIapPlugin>(
+      &messenger, [&] { return window.child; }, factory);
+  auto pending = messenger.Invoke("installAvailableUpdates");
+  TEST_CHECK(store->installs == 1);
+  plugin.reset();
+  TEST_CHECK(WaitFor(std::move(pending)).error_code == "plugin_disposed");
+  PumpFor(100ms);
+  TEST_CHECK(messenger.response_count() == 2);
+  return true;
+}
+
+bool AppUpdatePolicyEnforcesRollingLimits() {
+  using Policy = windows_iap::StoreUpdatePolicy;
+  using Decision = Policy::Decision;
+  Policy policy;
+  TEST_CHECK(policy.TryAcquire());
+  TEST_CHECK(!policy.TryAcquire());
+  const auto start = Policy::Clock::time_point{};
+  TEST_CHECK(policy.Decide(false, start) == Decision::kQuery);
+  TEST_CHECK(policy.Decide(false, start + 1min) == Decision::kRateLimited);
+  policy.Cache({1, false});
+  TEST_CHECK(policy.Decide(false, start + 1min) == Decision::kUseCache);
+  TEST_CHECK(policy.Decide(true, start + 1min) == Decision::kQuery);
+  for (int i = 1; i < 10; ++i) {
+    TEST_CHECK(policy.Decide(false, start + i * 30min) == Decision::kQuery);
+  }
+  TEST_CHECK(policy.Decide(false, start + 5h) == Decision::kRateLimited);
+  TEST_CHECK(policy.Decide(false, start + 24h) == Decision::kQuery);
+  policy.Release();
+  TEST_CHECK(policy.TryAcquire());
+  policy.Release();
+  return true;
+}
 
 bool NoViewReturnsAnErrorWithoutCreatingStore() {
   TestBinaryMessenger messenger;
@@ -1427,6 +1669,14 @@ int main(int argc, char** argv) {
   const TestMtaUsage mta_usage;
 
   const std::pair<const char*, bool (*)()> tests[] = {
+      {"AppUpdateChecksFilterPackagesAndCacheSuccessfulResults",
+       AppUpdateChecksFilterPackagesAndCacheSuccessfulResults},
+      {"AppUpdateFailuresStayDistinctFromNoUpdate", AppUpdateFailuresStayDistinctFromNoUpdate},
+      {"AppUpdateInstallRechecksAndReportsProgressAndOutcome",
+       AppUpdateInstallRechecksAndReportsProgressAndOutcome},
+      {"AppUpdateTimeoutAndShutdownDiscardLateReplies",
+       AppUpdateTimeoutAndShutdownDiscardLateReplies},
+      {"AppUpdatePolicyEnforcesRollingLimits", AppUpdatePolicyEnforcesRollingLimits},
       {"ReviewDoesNotChangeCatalogOrSubscriptionQueries",
        ReviewDoesNotChangeCatalogOrSubscriptionQueries},
       {"QueryTimeoutDoesNotReleasePendingReview",

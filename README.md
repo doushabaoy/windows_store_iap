@@ -1,6 +1,6 @@
 # windows_store_iap
 
-面向 Windows 桌面 Flutter 应用的 Microsoft Store 内购、订阅与应用内评价插件。
+面向 Windows 桌面 Flutter 应用的 Microsoft Store 内购、订阅、应用内评价和应用更新插件。
 
 这是基于 `windows_iap` 的增强分支，重点修复订阅取消后仍长期被判定为会员的问题，并补充结构化许可证、SKU、价格和订阅数据。原项目版权与 BSD-3-Clause 许可证声明保留在 [LICENSE](LICENSE) 中；本项目与原作者不存在背书关系。
 
@@ -8,7 +8,7 @@
 
 ```yaml
 dependencies:
-  windows_store_iap: ^0.3.0
+  windows_store_iap: ^0.4.0
 ```
 
 ```dart
@@ -23,6 +23,7 @@ import 'package:windows_store_iap/windows_store_iap.dart';
 - 获取结构化 Product、SKU、Availability、Price、SubscriptionInfo 数据。
 - 获取应用许可证、Add-on 许可证、试用信息和 UTC 到期时间。
 - 调用微软官方应用内评分与评论窗口，返回本次操作状态和诊断信息。
+- 检测当前应用主包更新，支持用户主动触发微软商店下载安装并接收进度。
 - 使用 AddOnLicenses 存在性和 ExpirationDate 判断客户端订阅权益。
 - MethodChannel 使用结构化数据，避免手工拼接 JSON 导致转义或解析错误。
 - 提供 `requestReview`、`makePurchase`、`makePurchaseDetailed`、`getProducts`、`checkPurchase`、`getAddonLicenses`、`getAppLicense` API。
@@ -42,6 +43,36 @@ Store 操作，返回 `plugin_disposed`；系统取消属于尽力而为，不�
 购买和评价共用弹窗互斥状态：当前为购买时，新的购买或评价抛出
 `purchase_in_progress`；当前为评价时，新的购买或评价抛出
 `review_in_progress`。评价窗口不应用 30 秒查询超时，结束或失败后释放互斥状态。
+
+## 应用更新
+
+从 Microsoft Store 安装的 MSIX 应用可在启动时检查更新，通常每天一次。
+先判断 `success`，再读取 `hasUpdate`。`hasMandatoryUpdate` 反映 Partner Center 的标记，
+应用自行决定如何响应。仅有可选包更新时，主包更新数为零。
+
+```dart
+final store = WindowsStoreIap();
+final update = await store.checkForAppUpdates();
+
+if (!update.success) {
+  // 使用 errorCode 和 errorMessage 显示或记录失败原因。
+} else if (update.hasUpdate) {
+  // 此时可以提示用户更新。
+}
+
+// 绑定到用户主动点击的更新操作，进入前先保存会话和用户输入。
+Future<StoreAppUpdateInstallResult> onUpdatePressed() {
+  return store.installAvailableUpdates(
+    onProgress: (progress) {
+      // 用 progress.packageProgress 和 progress.state 更新进度显示。
+    },
+  );
+}
+```
+
+系统会处理下载确认、安装确认以及应用退出或重启。进程可能在 Dart Future 完成前退出。
+错误码、缓存策略和安装结果见 [API 文档](doc/API.md#应用更新)，真实环境验收见
+[示例说明](example/README.md#真实商店更新验收)。
 
 ## 应用内评价
 

@@ -4,6 +4,23 @@
 显示加载状态；界面保留返回状态、`updatedExistingReview`、HRESULT、原始 JSON，
 或 `PlatformException` 的 code/message/details，不把完整响应写入日志。
 
+## 真实商店更新验收
+
+1. 在已有 Partner Center 应用的测试航班发布一个接入新 API 的旧版 MSIX。确认测试账号
+   具备应用访问权限和有效许可证，再从 Microsoft Store 安装该版本。
+2. 在新版可见之前调用 `checkForAppUpdates()`，确认 `success` 为 `true` 且 `updateCount`
+   为零。用同一包身份发布更高版本的应用，在 Store 分发完成后等待检测窗口开放，再检查主包
+   更新及强制更新标记。若该产品支持可选包，单独更新可选包时检查主包更新数是否仍为零。
+3. 在业务应用中先保存用户输入，再从用户主动点击的更新操作调用
+   `installAvailableUpdates(onProgress: ...)`。第一次在 Store 授权对话框取消，确认返回
+   `canceled`。再次触发并同意，观察下载进度和安装确认。若系统关闭或重启应用，重新打开后
+   核对已安装包版本。
+4. 断开网络检查错误返回，恢复网络后在适用的检测窗口复测。使用测试商品检查购买、许可证、
+   订阅和评分流程。记录设备系统、包版本、账号权限、最后状态和 HRESULT。
+
+此场景要求旧包本身来自 Microsoft Store。Flutter 示例的裸 EXE 和本地侧载包只能用于本地检查。
+自动化样本覆盖通道、包过滤、状态映射及进度，真实 Store 流程需要上述两个可用版本。
+
 ## 准备 MSIX
 
 1. 准备 Windows 10 1809（17763）以上或 Windows 11 真机，安装 Microsoft Store，
