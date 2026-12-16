@@ -1,6 +1,6 @@
 # windows_store_iap API
 
-本文档对应 `windows_store_iap 0.4.0`。序列化后的日期时间字段使用 Unix epoch 毫秒，以 UTC 表示。
+本文档对应 `windows_store_iap 0.5.0`。序列化后的日期时间字段使用 Unix epoch 毫秒，以 UTC 表示。
 
 ## 导入和入口
 
@@ -17,7 +17,7 @@ final store = WindowsStoreIap();
 
 ## 异步错误与生命周期
 
-只读查询 `getProducts`、`checkPurchase`、`getAddonLicenses` 和 `getAppLicense`
+只读查询 `getProducts`、`getUserCollection`、`checkPurchase`、`getAddonLicenses` 和 `getAppLicense`
 在 30 秒后返回 `PlatformException(code: 'store_timeout')`，并请求取消原生操作。
 迟到结果不会再次回复。插件销毁时未完成请求返回 `plugin_disposed`。
 
@@ -156,6 +156,31 @@ Future<List<Product>> getProducts()
 ```
 
 获取当前 Store 应用关联的商品。每个 `Product` 包含 Product Store ID、商品类型、价格、SKU、订阅周期、试用、Availability 和用户 collection 数据。没有商品时返回空列表。
+
+### getUserCollection
+
+```dart
+Future<List<Product>> getUserCollection()
+```
+
+通过 [StoreContext.GetUserCollectionAsync](https://learn.microsoft.com/uwp/api/windows.services.store.storecontext.getusercollectionasync) 只读查询当前应用的 Durable 附加产品。结果可包含在售目录中没有的旧 SKU，其价格和可购选项可能缺失。没有持有记录时返回空列表，查询异常仍抛出。此调用不会弹出购买窗口。
+
+```dart
+Future<bool?> trialFor(WindowsIap store, StoreLicense license) async {
+  final id = license.skuStoreId;
+  if (id == null || id.isEmpty) return null;
+  for (final product in await store.getUserCollection()) {
+    for (final sku in product.skus) {
+      if (sku.storeId == id) return sku.collectionData?.isTrial;
+    }
+  }
+  return null;
+}
+```
+
+仅对已核验有效的许可证使用。没有匹配、缺少字段或查询失败时，试用状态未知，不能推断已付费、已续订或授权失效。购买仍从 `getProducts()` 核价，授权仍查 `getAddonLicenses()`。请勿记录用户持有数据或原始 JSON。
+
+普通导入即可使用。若使用 `show`，请包含扩展 `WindowsIapUserCollection`。保留客户端的静态类型 `WindowsIap` 或 `WindowsStoreIap`。现有 Fake 无需新增成员，需要替代查询时可额外实现 `WindowsIapCollectionProvider`。更新插件后需重新编译 Windows 原生代码，仅热重载无法注册新方法。
 
 ### checkPurchase
 

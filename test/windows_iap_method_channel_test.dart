@@ -1,7 +1,16 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:windows_store_iap/windows_iap.dart';
 import 'package:windows_store_iap/windows_iap_method_channel.dart';
+import 'package:windows_store_iap/windows_iap_platform_interface.dart';
+import 'package:windows_store_iap/windows_store_iap.dart';
+
+class _CollectionFake extends Fake
+    implements WindowsIap, WindowsIapCollectionProvider {
+  @override
+  Future<List<Product>> getUserCollection() async => const [];
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -79,6 +88,59 @@ void main() {
     final products = await platform.getProducts();
     expect(products.single.storeId, '9ABCDEF12345');
     expect(products.single.isSubscription, isTrue);
+  });
+
+  test('owned SKU and trial data differ from the sales catalog', () async {
+    final previous = WindowsIapPlatform.instance;
+    addTearDown(() => WindowsIapPlatform.instance = previous);
+    WindowsIapPlatform.instance = platform;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      final owned = call.method == 'getUserCollection';
+      return [
+        {
+          'storeId': 'product',
+          'skus': [
+            {
+              'storeId': owned ? 'product/0020' : 'product/0100',
+              'isTrial': false,
+              if (owned) 'collectionData': {'isTrial': true},
+            },
+          ],
+        },
+      ];
+    });
+    final WindowsIap store = WindowsStoreIap();
+    final sale = (await store.getProducts()).single.skus.single;
+    final held = (await store.getUserCollection()).single.skus.single;
+    expect(sale.storeId, 'product/0100');
+    expect(sale.collectionData, isNull);
+    expect(held.storeId, 'product/0020');
+    expect(held.isTrial, isFalse);
+    expect(held.collectionData?.isTrial, isTrue);
+    expect(calls, ['getProducts', 'getUserCollection']);
+  }, skip: !Platform.isWindows);
+
+  test('collection distinguishes no holdings from query failure', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async => []);
+    expect(await platform.getUserCollection(), isEmpty);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      throw PlatformException(code: 'store_timeout');
+    });
+    await expectLater(
+      platform.getUserCollection(),
+      throwsA(isA<PlatformException>().having(
+        (error) => error.code,
+        'code',
+        'store_timeout',
+      )),
+    );
+  });
+
+  test('an injected collection provider bypasses the native Store', () async {
+    final WindowsIap store = _CollectionFake();
+    expect(await store.getUserCollection(), isEmpty);
   });
 
   test('parses structured add-on licenses', () async {

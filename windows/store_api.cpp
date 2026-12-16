@@ -51,6 +51,12 @@ class WindowsStoreApi final : public StoreApi {
   }
 
   winrt::Windows::Foundation::IAsyncOperation<
+      winrt::Windows::Services::Store::StoreProductQueryResult>
+  GetUserCollectionAsync() override {
+    return store_.GetUserCollectionAsync({L"Durable"});
+  }
+
+  winrt::Windows::Foundation::IAsyncOperation<
       winrt::Windows::Services::Store::StoreAppLicense>
   GetAppLicenseAsync() override {
     return store_.GetAppLicenseAsync();
@@ -115,6 +121,12 @@ class WindowsStoreApi final : public StoreApi {
 };
 
 }  // namespace
+
+winrt::Windows::Foundation::IAsyncOperation<
+    winrt::Windows::Services::Store::StoreProductQueryResult>
+StoreApi::GetUserCollectionAsync() {
+  throw winrt::hresult_not_implemented();
+}
 
 winrt::hstring StoreApi::GetStoreUpdatePackageFamilyName() {
   throw winrt::hresult_not_implemented();

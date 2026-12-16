@@ -200,6 +200,12 @@ class CatalogStoreApi final : public StoreApi {
     co_await resume_after(5ms);
     co_return MakeStoreObject<StoreProductQueryResult, Query>(shape_);
   }
+  IAsyncOperation<StoreProductQueryResult> GetUserCollectionAsync() override {
+    co_await resume_after(5ms);
+    ++collection_queries;
+    co_return MakeStoreObject<StoreProductQueryResult, Query>(shape_);
+  }
+  int collection_queries = 0;
   IAsyncOperation<StorePurchaseResult> RequestPurchaseAsync(hstring) override {
     return nullptr;
   }

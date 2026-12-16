@@ -194,18 +194,21 @@ flutter::EncodableMap CollectionDataToMap(
 }
 
 flutter::EncodableMap AvailabilityToMap(
-    const StoreAvailability& availability) {
+    const StoreAvailability& availability, bool user_collection) {
   flutter::EncodableMap value;
   value[Key("storeId")] = to_string(availability.StoreId());
   value[Key("endDateEpochMilliseconds")] =
       DateTimeUnixMilliseconds(availability.EndDate());
-  value[Key("price")] = PriceToMap(availability.Price());
+  const auto price = availability.Price();
+  if (price != nullptr || !user_collection) {
+    value[Key("price")] = PriceToMap(price);
+  }
   value[Key("extendedJsonData")] =
       to_string(availability.ExtendedJsonData());
   return value;
 }
 
-flutter::EncodableMap SkuToMap(const StoreSku& sku) {
+flutter::EncodableMap SkuToMap(const StoreSku& sku, bool user_collection) {
   flutter::EncodableMap value;
   value[Key("storeId")] = to_string(sku.StoreId());
   value[Key("title")] = to_string(sku.Title());
@@ -216,7 +219,11 @@ flutter::EncodableMap SkuToMap(const StoreSku& sku) {
   value[Key("isTrial")] = sku.IsTrial();
   value[Key("customDeveloperData")] =
       to_string(sku.CustomDeveloperData());
-  value[Key("price")] = PriceToMap(sku.Price());
+  // Owned SKUs can outlive their sale listing. Keep catalog checks strict.
+  const auto price = sku.Price();
+  if (price != nullptr || !user_collection) {
+    value[Key("price")] = PriceToMap(price);
+  }
   value[Key("extendedJsonData")] = to_string(sku.ExtendedJsonData());
 
   const auto subscription_info = sku.SubscriptionInfo();
@@ -233,19 +240,25 @@ flutter::EncodableMap SkuToMap(const StoreSku& sku) {
   flutter::EncodableList availabilities;
   const auto store_availabilities = sku.Availabilities();
   if (store_availabilities == nullptr) {
+    if (user_collection) {
+      value[Key("availabilities")] = availabilities;
+      return value;
+    }
     throw hresult_error(E_UNEXPECTED,
                         L"Microsoft Store returned no availability collection.");
   }
   for (const StoreAvailability& availability : store_availabilities) {
     if (availability != nullptr) {
-      availabilities.emplace_back(AvailabilityToMap(availability));
+      availabilities.emplace_back(
+          AvailabilityToMap(availability, user_collection));
     }
   }
   value[Key("availabilities")] = availabilities;
   return value;
 }
 
-flutter::EncodableMap ProductToMap(const StoreProduct& product) {
+flutter::EncodableMap ProductToMap(const StoreProduct& product,
+                                    bool user_collection) {
   flutter::EncodableMap value;
   const auto price = product.Price();
   value[Key("title")] = to_string(product.Title());
@@ -271,7 +284,7 @@ flutter::EncodableMap ProductToMap(const StoreProduct& product) {
   }
   for (const StoreSku& sku : store_skus) {
     if (sku != nullptr) {
-      skus.emplace_back(SkuToMap(sku));
+      skus.emplace_back(SkuToMap(sku, user_collection));
     }
   }
   value[Key("skus")] = skus;
@@ -452,10 +465,12 @@ foundation::IAsyncAction RequestReview(
 }
 
 foundation::IAsyncAction GetProducts(std::shared_ptr<StoreApi> store,
+                                     bool user_collection,
                                      std::chrono::milliseconds timeout,
                                      std::shared_ptr<StoreRequest> result) {
   try {
-    auto operation = store->GetProductsAsync();
+    auto operation = user_collection ? store->GetUserCollectionAsync()
+                                     : store->GetProductsAsync();
     result->Watch(operation, timeout);
     const StoreProductQueryResult query = co_await operation;
     if (!result->pending()) co_return;
@@ -474,7 +489,7 @@ foundation::IAsyncAction GetProducts(std::shared_ptr<StoreApi> store,
     if (query_products != nullptr) {
       for (const IKeyValuePair<hstring, StoreProduct>& entry : query_products) {
         if (entry.Value() != nullptr) {
-          products.emplace_back(ProductToMap(entry.Value()));
+          products.emplace_back(ProductToMap(entry.Value(), user_collection));
         }
       }
     }
@@ -873,7 +888,8 @@ void WindowsIapPlugin::HandleMethodCall(
     return;
   }
   if (method != "makePurchase" && method != "makePurchaseDetailed" &&
-      method != "getProducts" && method != "checkPurchase" &&
+      method != "getProducts" && method != "getUserCollection" &&
+      method != "checkPurchase" &&
       method != "getAddonLicenses" && method != "getAppLicense" &&
       method != "requestReview") {
     request->NotImplemented();
@@ -935,8 +951,9 @@ void WindowsIapPlugin::HandleMethodCall(
     return;
   }
 
-  if (method == "getProducts") {
-    GetProducts(std::move(store), query_timeout_, request);
+  if (method == "getProducts" || method == "getUserCollection") {
+    GetProducts(std::move(store), method == "getUserCollection",
+                query_timeout_, request);
   } else if (method == "checkPurchase") {
     const auto store_id = StringArgument(method_call, "storeId");
     CheckPurchase(std::move(store), store_id.value_or(""), query_timeout_,

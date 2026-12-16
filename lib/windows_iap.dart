@@ -152,7 +152,7 @@ class WindowsIap {
 
   /// Performs a best-effort client-side entitlement check.
   ///
-  /// Microsoft Store add-on [StoreLicense.isActive] is not used because the
+  /// Microsoft Store add-on `StoreLicense.isActive` is not used because the
   /// native property currently always returns true. A license must be present
   /// in AddOnLicenses and its UTC expiration time must still be in the future.
   /// An empty [storeId] checks whether any add-on is currently entitled.
@@ -181,5 +181,31 @@ class WindowsIap {
   Future<StoreAppLicense> getAppLicense() {
     _ensureWindows();
     return WindowsIapPlatform.instance.getAppLicense();
+  }
+}
+
+/// Optional capability for Store backends and test doubles.
+abstract class WindowsIapCollectionProvider {
+  /// Reads the current user's durable add-ons for this app.
+  Future<List<Product>> getUserCollection();
+}
+
+/// Keeps existing implementations of [WindowsIap] source compatible.
+extension WindowsIapUserCollection on WindowsIap {
+  /// Reads owned Durable SKUs, including those absent from the sales catalog.
+  ///
+  /// Match the license SKU before reading [StoreCollectionData.isTrial].
+  /// Use [WindowsIap.getAddonLicenses] to check current entitlement.
+  Future<List<Product>> getUserCollection() {
+    final Object client = this;
+    if (client is WindowsIapCollectionProvider) {
+      return client.getUserCollection();
+    }
+    _ensureWindows();
+    final Object platform = WindowsIapPlatform.instance;
+    if (platform is WindowsIapCollectionProvider) {
+      return platform.getUserCollection();
+    }
+    throw UnsupportedError('This backend does not support getUserCollection.');
   }
 }

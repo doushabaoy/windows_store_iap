@@ -1001,6 +1001,34 @@ bool CatalogSerializesNestedPricesAndSubscriptionInfo() {
   return true;
 }
 
+bool UserCollectionKeepsTrialDataWithoutSaleListing() {
+  for (const auto shape : {CatalogShape::kNoSkuPrice,
+                           CatalogShape::kNoAvailabilityPrice,
+                           CatalogShape::kNoAvailabilities}) {
+    auto store = std::make_shared<CatalogStoreApi>(shape);
+    TestWindow window;
+    TestBinaryMessenger messenger;
+    WindowsIapPlugin plugin(
+        &messenger, [&window] { return window.child; },
+        [store](HWND) { return store; });
+    const auto response = WaitFor(messenger.Invoke("getUserCollection"));
+    TEST_CHECK(response.kind == ResponseKind::kSuccess);
+    TEST_CHECK(store->collection_queries == 1);
+    const auto& products = std::get<flutter::EncodableList>(response.value);
+    TEST_CHECK(products.size() == 1);
+    const auto& product = std::get<EncodableMap>(products.front());
+    const auto& skus =
+        std::get<flutter::EncodableList>(product.at(EncodableValue("skus")));
+    TEST_CHECK(skus.size() == 1);
+    const auto& sku = std::get<EncodableMap>(skus.front());
+    const auto& data =
+        std::get<EncodableMap>(sku.at(EncodableValue("collectionData")));
+    TEST_CHECK(std::get<bool>(data.at(EncodableValue("isTrial"))));
+    TEST_CHECK(!std::get<bool>(sku.at(EncodableValue("isTrial"))));
+  }
+  return true;
+}
+
 bool MissingCatalogPricesReturnErrors() {
   for (const auto shape :
        {CatalogShape::kNoSkuPrice, CatalogShape::kNoAvailabilityPrice}) {
@@ -1729,6 +1757,8 @@ int main(int argc, char** argv) {
        TimedOutQueryDoesNotPoisonTheNextRequest},
       {"CatalogSerializesNestedPricesAndSubscriptionInfo",
        CatalogSerializesNestedPricesAndSubscriptionInfo},
+      {"UserCollectionKeepsTrialDataWithoutSaleListing",
+       UserCollectionKeepsTrialDataWithoutSaleListing},
       {"MissingCatalogPricesReturnErrors", MissingCatalogPricesReturnErrors},
       {"MissingCatalogCollectionsReturnErrors",
        MissingCatalogCollectionsReturnErrors},

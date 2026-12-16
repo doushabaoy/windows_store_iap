@@ -9,7 +9,8 @@ import 'windows_iap.dart';
 import 'windows_iap_platform_interface.dart';
 
 /// MethodChannel implementation for Microsoft Store on Windows.
-class MethodChannelWindowsIap extends WindowsIapPlatform {
+class MethodChannelWindowsIap extends WindowsIapPlatform
+    implements WindowsIapCollectionProvider {
   static int _nextUpdateProgressId = 0;
 
   /// Channel used to communicate with the Windows plugin.
@@ -155,8 +156,14 @@ class MethodChannelWindowsIap extends WindowsIapPlatform {
   }
 
   @override
-  Future<List<Product>> getProducts() async {
-    final result = await methodChannel.invokeMethod<dynamic>('getProducts');
+  Future<List<Product>> getProducts() => _readProducts('getProducts');
+
+  @override
+  Future<List<Product>> getUserCollection() =>
+      _readProducts('getUserCollection');
+
+  Future<List<Product>> _readProducts(String method) async {
+    final result = await methodChannel.invokeMethod<dynamic>(method);
     if (result == null) return const [];
 
     final dynamic decoded = result is String ? jsonDecode(result) : result;

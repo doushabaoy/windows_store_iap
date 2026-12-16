@@ -8,7 +8,7 @@
 
 ```yaml
 dependencies:
-  windows_store_iap: ^0.4.0
+  windows_store_iap: ^0.5.0
 ```
 
 ```dart
@@ -26,12 +26,13 @@ import 'package:windows_store_iap/windows_store_iap.dart';
 - 检测当前应用主包更新，支持用户主动触发微软商店下载安装并接收进度。
 - 使用 AddOnLicenses 存在性和 ExpirationDate 判断客户端订阅权益。
 - MethodChannel 使用结构化数据，避免手工拼接 JSON 导致转义或解析错误。
-- 提供 `requestReview`、`makePurchase`、`makePurchaseDetailed`、`getProducts`、`checkPurchase`、`getAddonLicenses`、`getAppLicense` API。
+- 在售商品用 `getProducts()`，用户持有的 Durable 附加产品用 `getUserCollection()`。两者可能返回不同 SKU。识别试用时，请按有效许可证的完整 SKU ID 匹配持有记录，再读取 `sku.collectionData?.isTrial`。
+- 提供 `requestReview`、`makePurchase`、`makePurchaseDetailed`、`checkPurchase`、`getAddonLicenses`、`getAppLicense` API。
 - 保留 `WindowsIap` 兼容类，并为新项目提供 `WindowsStoreIap` 入口。
 
 ## 异步请求与退出
 
-商品和许可证查询（`getProducts`、`checkPurchase`、`getAddonLicenses`、
+商品和许可证查询（`getProducts`、`getUserCollection`、`checkPurchase`、`getAddonLicenses`、
 `getAppLicense`）最多等待 30 秒，超时抛出 `PlatformException`，其 `code`
 为 `store_timeout`。原生端会请求取消该操作并忽略迟到结果；调用方可显示错误并重试。
 

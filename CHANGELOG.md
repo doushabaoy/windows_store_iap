@@ -1,3 +1,13 @@
+## 0.5.0
+
+- Add `getUserCollection()` to query the current user's Durable add-ons on
+  Windows, including owned SKUs missing from the sales catalog.
+- Preserve collection trial metadata when listing prices or availability
+  data are missing. Match the license SKU and check entitlement separately.
+- Keep existing clients and test doubles compatible through an extension
+  and the optional `WindowsIapCollectionProvider` interface.
+- Rebuild the Windows app after upgrading to register the new native method.
+
 ## 0.4.0
 
 - Add `checkForAppUpdates()` to detect updates to the current Microsoft Store

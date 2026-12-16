@@ -37,6 +37,9 @@ class StoreApi {
       winrt::Windows::Services::Store::StoreProductQueryResult>
   GetProductsAsync() = 0;
   virtual winrt::Windows::Foundation::IAsyncOperation<
+      winrt::Windows::Services::Store::StoreProductQueryResult>
+  GetUserCollectionAsync();
+  virtual winrt::Windows::Foundation::IAsyncOperation<
       winrt::Windows::Services::Store::StoreAppLicense>
   GetAppLicenseAsync() = 0;
 
